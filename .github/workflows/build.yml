@@ -2,12 +2,19 @@ name: Build and Release phosh-pam-duress
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Package version (e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
 
 permissions:
   contents: write
 
 env:
-  PKG_VERSION: 1.2.0
+  PKG_VERSION: ${{ inputs.version }}
+  # Unique tag per run so every execution creates a new release
+  RELEASE_TAG: v${{ inputs.version }}-build${{ github.run_number }}
 
 jobs:
   build-and-release:
@@ -39,16 +46,18 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: phosh-pam-duress-v${{ env.PKG_VERSION }}-arm64.deb
+          name: phosh-pam-duress-${{ env.RELEASE_TAG }}-arm64.deb
           path: dist/*.deb
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
-          name: Release main build
+          tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
+          name: phosh-pam-duress ${{ env.RELEASE_TAG }}
           files: dist/*.deb
           draft: false
           prerelease: false
+          generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
