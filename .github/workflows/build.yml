@@ -11,46 +11,24 @@ env:
 
 jobs:
   build-and-release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Install cross toolchain + arm64 dev libs
+      - name: Install build dependencies
         run: |
-          CODENAME="$(. /etc/os-release && echo "$UBUNTU_CODENAME")"
-
           sudo apt-get update
           sudo apt-get install -y \
-            gcc-aarch64-linux-gnu \
+            build-essential \
             dpkg-dev \
-            pkg-config
-
-          # Add arm64 architecture
-          sudo dpkg --add-architecture arm64
-
-          # Pin existing sources to amd64 only — only lines that don't already have [...]
-          sudo sed -i '/^deb [^[]/ s/^deb /deb [arch=amd64] /' /etc/apt/sources.list
-          sudo sed -i '/^deb [^[]/ s/^deb /deb [arch=amd64] /' /etc/apt/sources.list.d/*.list 2>/dev/null || true
-          # DEB822 format (.sources) — add Architectures: amd64 if not present
-          for f in /etc/apt/sources.list.d/*.sources; do
-            [ -f "$f" ] || continue
-            grep -q "^Architectures:" "$f" || sudo sed -i '/^Types: deb/a Architectures: amd64' "$f"
-          done
-
-          # Add arm64 via ports.ubuntu.com only
-          echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports ${CODENAME} main restricted universe multiverse"          | sudo tee -a /etc/apt/sources.list
-          echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports ${CODENAME}-updates main restricted universe multiverse"  | sudo tee -a /etc/apt/sources.list
-          echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports ${CODENAME}-security main restricted universe multiverse" | sudo tee -a /etc/apt/sources.list
-
-          sudo apt-get update
-          sudo apt-get install -y \
-            libpam0g-dev:arm64 \
-            libssl-dev:arm64
+            pkg-config \
+            libpam0g-dev \
+            libssl-dev
 
       - name: Build
-        run: make
+        run: make CC=gcc
 
       - name: Make packaging scripts executable
         run: chmod +x packaging/scripts/build-deb.sh
