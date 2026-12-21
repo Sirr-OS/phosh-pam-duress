@@ -102,6 +102,11 @@ int is_valid_duress_file(const char *filepath, const char *pam_pass) {
           SHA256_DIGEST_LENGTH);
 
   unsigned char *hash = (unsigned char *)malloc(SHA256_DIGEST_LENGTH);
+  if (hash == NULL) {
+    dbg_log(LOG_ERR, "Could not allocate hash buffer.\n");
+    free(hash_file);
+    return 0;
+  }
   FILE *hashfileptr;
   hashfileptr = fopen(hash_file, "rb");
   if (hashfileptr == NULL) {
@@ -110,12 +115,23 @@ int is_valid_duress_file(const char *filepath, const char *pam_pass) {
     free(hash_file);
     return 0;
   }
-  fread(hash, 1, SHA256_DIGEST_LENGTH, hashfileptr);
+  if (fread(hash, 1, SHA256_DIGEST_LENGTH, hashfileptr) != SHA256_DIGEST_LENGTH) {
+    dbg_log(LOG_ERR, "Short read on hash file %s.\n", hash_file);
+    fclose(hashfileptr);
+    free(hash);
+    free(hash_file);
+    return 0;
+  }
   fclose(hashfileptr);
   free(hash_file);
 
   /* Load the duress executable */
   unsigned char *file_bytes = (unsigned char *)malloc(st.st_size);
+  if (file_bytes == NULL) {
+    dbg_log(LOG_ERR, "Could not allocate file buffer.\n");
+    free(hash);
+    return 0;
+  }
   FILE *fileptr;
   fileptr = fopen(filepath, "rb");
   if (fileptr == NULL) {
@@ -127,7 +143,13 @@ int is_valid_duress_file(const char *filepath, const char *pam_pass) {
 
   dbg_log(LOG_INFO, "Reading %s, %d...\n", filepath, st.st_size);
 
-  fread(file_bytes, 1, st.st_size, fileptr);
+  if (fread(file_bytes, 1, st.st_size, fileptr) != (size_t)st.st_size) {
+    dbg_log(LOG_ERR, "Short read on %s.\n", filepath);
+    fclose(fileptr);
+    free(file_bytes);
+    free(hash);
+    return 0;
+  }
 
   dbg_log(LOG_INFO, "Done\n");
 
@@ -138,6 +160,12 @@ int is_valid_duress_file(const char *filepath, const char *pam_pass) {
 
   unsigned char *duress_hash =
       sha_256_sum(pam_pass, strlen(pam_pass), file_bytes, st.st_size);
+  if (duress_hash == NULL) {
+    dbg_log(LOG_ERR, "Could not compute duress hash.\n");
+    free(hash);
+    free(file_bytes);
+    return 0;
+  }
 
   int result = 1;
   if (memcmp(hash, duress_hash, SHA256_DIGEST_LENGTH)) {
@@ -275,6 +303,18 @@ pid_t run_shell_as(const char *pam_user, const char *run_as_user,
     if (pam_user == NULL)
       return -1;
 
+    /*
+     * When delegating to the setuid helper, pass the password over a pipe on
+     * the child's stdin instead of argv, so it is never exposed through
+     * /proc/<pid>/cmdline to other local processes.
+     */
+    int use_helper = (geteuid() != 0 && strcmp(run_as_user, "root") == 0);
+    int pfd[2] = {-1, -1};
+    if (use_helper && pipe(pfd) != 0) {
+        dbg_log(LOG_ERR, "Could not create pipe, %s.\n", strerror(errno));
+        return -1;
+    }
+
     pid_t pid = fork();
 
     switch (pid) {
@@ -289,15 +329,18 @@ pid_t run_shell_as(const char *pam_user, const char *run_as_user,
             /*
              * If the process does not have root privileges and the script must
              * be run as root, use the setuid helper.
-             * The helper receives the password and validates the hash itself.
+             * The helper reads the password from stdin and validates the hash.
              */
-            if (geteuid() != 0 && strcmp(run_as_user, "root") == 0) {
+            if (use_helper) {
                 dbg_log(LOG_INFO, "Not root, using setuid helper for %s.\n", script);
+                close(pfd[1]);
+                dup2(pfd[0], STDIN_FILENO);
+                if (pfd[0] != STDIN_FILENO)
+                    close(pfd[0]);
                 char *helper_args[] = {
                     "/usr/local/lib/duress_helper",
                     (char *)pam_user,
                     script,
-                    (char *)pam_pass,
                     (char *)0
                 };
                 execv("/usr/local/lib/duress_helper", helper_args);
@@ -344,9 +387,22 @@ pid_t run_shell_as(const char *pam_user, const char *run_as_user,
             break;
         }
         case -1:
+            if (use_helper) {
+                close(pfd[0]);
+                close(pfd[1]);
+            }
             dbg_log(LOG_ERR, "Could not fork for script %s, %s\n", script, strerror(errno));
             break;
         default:
+            if (use_helper) {
+                /* Parent: hand the password to the helper over the pipe. */
+                close(pfd[0]);
+                size_t plen = strlen(pam_pass);
+                if (write(pfd[1], pam_pass, plen) != (ssize_t)plen ||
+                    write(pfd[1], "\n", 1) != 1)
+                    dbg_log(LOG_ERR, "Could not write password to helper, %s\n", strerror(errno));
+                close(pfd[1]);
+            }
             break;
     }
     return pid;

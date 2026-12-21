@@ -14,8 +14,9 @@ int main(int argc, const char *argv[])
        hold the second password entered in the confirmation,
        resulting in the strcmp always returning 0 */
     char *p = getpass("Password: ");
-    char *password = malloc(strlen(p) + 1);
-    memccpy(password, p, 1, strlen(p) + 1);
+    char *password = strdup(p);
+    if (password == NULL)
+        return ENOMEM;
 
     /* Confirm the password */
     char *confirm = getpass("Confirm: ");
@@ -81,7 +82,9 @@ int main(int argc, const char *argv[])
     free(hash);
     
 
-    /* Free up the password allocation */
+    /* Scrub and free the password material */
+    explicit_bzero(password, strlen(password));
+    explicit_bzero(confirm, strlen(confirm));
     free(password);
     return 0;
 }

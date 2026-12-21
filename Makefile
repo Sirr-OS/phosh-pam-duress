@@ -14,9 +14,13 @@ STRIP    := aarch64-linux-gnu-strip
 MULTIARCH   := aarch64-linux-gnu
 SYSROOT     := /usr/$(MULTIARCH)
 
-CFLAGS   := -O2 -fPIC -fno-stack-protector \
+CFLAGS   := -O2 -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+            -Wall -Wextra \
             -I$(SYSROOT)/include \
             -I/usr/include/$(MULTIARCH)
+
+# Hardening flags for the setuid-root helper executable
+HARDEN_EXE := -fPIE -pie -Wl,-z,relro,-z,now
 
 LDLIB    := -L$(SYSROOT)/lib \
             -L/usr/lib/$(MULTIARCH) \
@@ -61,7 +65,7 @@ $(BIN_DIR)/pam_test: $(SRC_DIR)/pam_test.c
 # The setuid bit is set during the install step, not here
 $(BIN_DIR)/duress_helper: $(SRC_DIR)/duress_helper.c
 	mkdir -p $(BIN_DIR)
-	$(CC) $(CFLAGS) -o $@ $< \
+	$(CC) $(CFLAGS) $(HARDEN_EXE) -o $@ $< \
 	    -L$(SYSROOT)/lib \
 	    -L/usr/lib/$(MULTIARCH) \
 	    -lssl -lcrypto -lc

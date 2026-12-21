@@ -184,16 +184,38 @@ static void close_all_fds(void) {
 }
 
 int main(int argc, char *argv[]) {
-    if (argc != 4) {
-        fprintf(stderr, "Usage: duress_helper <username> <script_path> <password>\n");
+    if (argc != 3) {
+        fprintf(stderr, "Usage: duress_helper <username> <script_path>\n"
+                        "       (password is read from stdin)\n");
         return 1;
     }
 
     const char *pamuser  = argv[1];
     const char *script   = argv[2];
-    const char *password = argv[3];
 
     openlog("duress_helper", LOG_PID, LOG_AUTH);
+
+    /*
+     * Read the password from stdin (fed by pam_duress.so over a pipe) instead
+     * of argv, so it is never exposed through /proc/<pid>/cmdline.
+     */
+    char password[256];
+    size_t pwlen = 0;
+    for (;;) {
+        ssize_t n = read(STDIN_FILENO, password + pwlen, sizeof(password) - 1 - pwlen);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            syslog(LOG_ERR, "duress_helper: cannot read password: %s", strerror(errno));
+            return 1;
+        }
+        if (n == 0) break;
+        pwlen += (size_t)n;
+        if (pwlen >= sizeof(password) - 1) break;
+    }
+    password[pwlen] = '\0';
+    /* Strip a single trailing newline */
+    if (pwlen > 0 && password[pwlen - 1] == '\n')
+        password[pwlen - 1] = '\0';
 
     /*
      * Security mitigation: reject calls from root.
@@ -274,6 +296,9 @@ int main(int argc, char *argv[]) {
         syslog(LOG_INFO, "duress_helper: hash verification failed for %s", script);
         return 1;
     }
+
+    /* Scrub the password from memory now that it is no longer needed. */
+    explicit_bzero(password, sizeof(password));
 
     syslog(LOG_INFO, "duress_helper: executing %s for user %s", script, pamuser);
 
